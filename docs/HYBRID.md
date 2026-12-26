@@ -13,10 +13,12 @@ not copy either product's code, branding, or private APIs.
   `/done`, `/help`.
 - **Approval modes** before local execution:
   - `ask` — every `/run` command waits in an approval queue.
-  - `auto-safe` — allowlisted read/test commands run immediately; anything
-    else queues.
-  - `read-only` — only allowlisted read/test commands may run; the rest are
-    blocked, not queued.
+  - `auto-safe` — allowlisted read-only commands (e.g. `git status`) run
+    immediately; anything else queues. Test/run scripts (`npm test`,
+    `npm run …`, `node --test`) execute arbitrary code from the workspace,
+    so they are never allowlisted and always need approval.
+  - `read-only` — only allowlisted read-only commands may run; the rest
+    (including test scripts) are blocked, not queued.
 - Workspace-confined file access and git diff/status as first-class actions.
 - A **CLI companion** (`bin/muse-harness.js`) for listing bots/tasks and
   adding work from a terminal, Codex-style.

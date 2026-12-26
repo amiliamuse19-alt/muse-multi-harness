@@ -21,18 +21,32 @@ means:
 - The 120 s timeout (with process-tree kill) and output cap are guardrails,
   not a sandbox.
 - Approval modes are enforced in the main process against the persisted
-  mode, not just in the UI. Safe read/test commands are argv-parsed,
+  mode, not just in the UI. Safe read-only commands are argv-parsed,
   argument-allowlisted, and executed without a shell; shell metacharacters
   are never treated as safe. Read-only mode blocks non-safe commands in the
   manual terminal too.
+- **Test/run scripts are code execution.** `npm test`, `npm run <script>`,
+  `node --test` (and yarn/pnpm/bun/npx equivalents) run arbitrary code from
+  the workspace's `package.json`/test files, so they are not on the
+  allowlist: they always need explicit approval, and read-only mode blocks
+  them. The main process only lets a non-safe command reach a shell when
+  `approved === true` (queue approval, or typed in the manual terminal);
+  unapproved commands are blocked, never fall through to the shell.
+- Terminal commands only run inside an opened workspace; there is no
+  home-directory fallback. Command output is capped as it arrives, so a
+  runaway process cannot grow memory without bound.
 
 ## Renderer hardening
 
 - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`.
 - A strict CSP for the harness UI; the Muse guest is a separate webview with
   its own hardening (see `docs/ARCHITECTURE.md`).
-- File access is confined to the opened workspace; external links must be
-  https and open in the system browser.
+- File access is confined to the opened workspace, checked against
+  real paths so symlinks cannot escape it; external links must be https
+  and open in the system browser.
+- The embedded Muse guest may only navigate (including redirects and
+  popups) to `muse.ai` and known sign-in providers
+  (`src/lib/navigation.js`); other https links open in the system browser.
 
 ## Account risk
 
