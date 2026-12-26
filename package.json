@@ -26,12 +26,12 @@
   "name": "muse-multi-harness",
   "private": true,
   "scripts": {
-    "check": "node --check src/main.js && node --check src/preload.js && node --check src/renderer/app.js && node --check src/lib/quota.js && node --check src/lib/accounts.js && node --check src/lib/bots.js && node --check src/lib/commands.js && node --check bin/muse-harness.js",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/renderer/app.js && node --check src/lib/quota.js && node --check src/lib/accounts.js && node --check src/lib/bots.js && node --check src/lib/commands.js && node --check bin/muse-harness.js && node --check src/lib/navigation.js && node --check src/lib/paths.js && node --check src/lib/output.js && node --check src/lib/filelock.js",
     "dist:win": "electron-builder --win nsis portable",
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "0.2.1",
+  "version": "0.2.2",
   "bin": {
     "muse-harness": "bin/muse-harness.js"
   }

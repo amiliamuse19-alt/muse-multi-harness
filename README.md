@@ -2,13 +2,13 @@
 
 一個 Windows 優先的 code harness 原型，採 **Codex CLI × Grok Bots 混合形式**：左邊是 Bots 隊伍與多個 Muse 帳戶額度，中間是 Codex 式 session console（slash 指令、審批佇列、transcript），右邊是所選 Bot 綁定帳戶的 Muse 官方頁面。
 
-> 狀態：v0.2.1 prototype（已修復獨立審計指出的審批繞過、換行改寫、匯入清空等問題，見 CHANGELOG）。這是非官方社群專案，與 Meta / Muse / OpenAI / xAI 官方無關；混合形式只借用公開的互動模式，不複製任何產品的程式碼或私有 API。
+> 狀態：v0.2.2 prototype（已修復獨立審計與 Museberry 安全 review 指出的問題，見 CHANGELOG）。這是非官方社群專案，與 Meta / Muse / OpenAI / xAI 官方無關；混合形式只借用公開的互動模式，不複製任何產品的程式碼或私有 API。
 
 ## 現在能做什麼
 
 - **Bots 隊伍（Grok Bots 側）**：預設 Planner / Coder / Reviewer / Tester 四個 Bot，各有角色、常駐指示與狀態；可新增 Bot、設定 routine（app 開著時每 N 分鐘自動產生任務）。Bot 綁定一個 Muse 帳戶，或用 auto 依剩餘額度自動路由到最寬裕的帳戶。
 - **Session console（Codex CLI 側）**：transcript 時間線 + slash 指令：`/plan` `/code` `/review` `/test` 派工給對應角色、`/handoff Reviewer …` 交接、`/all …` 群發全隊、`/run <指令>` 進審批佇列、`/diff` `/status` `/quota` `/mode` `/done` `/help`。
-- **審批模式**：`ask` 逐一批准、`auto-safe` 只自動放行唯讀/測試白名單指令、`read-only` 直接封鎖其他指令；危險指令（刪除、push、管線下載執行等）永遠不自動執行。
+- **審批模式**：`ask` 逐一批准、`auto-safe` 只自動放行唯讀白名單指令（如 `git status`）、`read-only` 直接封鎖其他指令；危險指令（刪除、push、管線下載執行等）永遠不自動執行。注意：`npm test`、`npm run …`、`node --test` 等測試/腳本指令會執行 workspace 裡的任意程式碼，**不在白名單內**，任何模式都要人工批准（read-only 直接封鎖）。手動終端面板由你親自輸入並按下執行，視為已批准，但 read-only 仍會封鎖非唯讀指令；沒開啟 workspace 時終端不執行任何指令。
 - **CLI companion**：`node bin/muse-harness.js bots|tasks|task add|quota`，可在終端機看隊伍、派工、查額度，並與桌面版共用同一份 state JSON。
 
 - **多帳戶隔離登入**：每個帳戶使用獨立的 Electron persistent session partition（`persist:muse-<account-id>`），cookies 與 local storage 互不覆蓋。登入只發生在右邊內嵌的 Muse 官方頁面（`https://muse.ai`）；本程式不讀取、不保存你的密碼。

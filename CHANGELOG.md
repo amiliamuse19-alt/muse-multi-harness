@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.2.2 — Museberry security review fixes (2026-12-26)
+
+- **Test scripts are code execution (high)**: `npm test`, `npm run
+  test/check/lint/…`, `node --test` (and yarn/pnpm/bun/npx equivalents)
+  were on the auto-safe allowlist, but they execute arbitrary code from
+  the workspace. They are removed from the allowlist, classified as
+  `script`, always need approval, and are blocked in read-only mode.
+  Docs now state this explicitly.
+- **Approval gate in main (medium)**: `runTerminalCommand` no longer
+  ignores `approved` or falls through to the shell. Non-safe commands
+  reach a shell only with `approved === true`; the manual terminal panel
+  passes `true` explicitly (typing + run is the approval), read-only
+  still blocks, and allowlisted commands keep the no-shell `execFile`
+  path even when approved.
+- **Webview navigation allowlist**: the embedded guest may only navigate
+  (redirects and popups included) to `muse.ai` and known sign-in
+  providers; other https links open in the system browser.
+- **Symlink-safe file access**: workspace confinement is checked with
+  real paths, the file tree no longer follows symlinks, and the workspace
+  root is stored as its real path.
+- **Output cap in real time**: shell output is capped as it arrives
+  (excess discarded and reported), not buffered then truncated.
+- **Corrupt store notice**: a corrupt `accounts.json`/`harness-state.json`
+  is backed up and the backup path is shown in the UI; the CLI backs up
+  and reports instead of silently resetting.
+- **Import report**: account import reports how many rows were dropped
+  as malformed/duplicate.
+- **Delete-account wording**: the confirm/status text now matches
+  behaviour — deleting an account clears its session (logs it out).
+- **Mode lag**: mode changes are persisted via a dedicated awaited IPC
+  (`state:set-mode`) after queued state saves, so the next command is
+  judged by the new mode.
+- **Cross-process lock**: desktop and CLI state saves take the same
+  lockfile across read-merge-write.
+- **No-workspace terminal**: terminal commands no longer fall back to
+  the home directory; without an opened workspace they are refused.
+
+Regression tests cover script classification, the execution gate,
+navigation allowlist, symlink escape, output cap, file lock, and import
+dropped-row counting. 31 tests total.
+
 ## 0.2.1 — audit fixes (2026-12-26)
 
 An independent read-only audit of commit `5619c1c` found no malicious code or
