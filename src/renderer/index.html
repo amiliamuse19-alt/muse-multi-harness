@@ -11,9 +11,16 @@
   <header class="topbar">
     <div>
       <h1>Muse Multi Harness</h1>
-      <p>Windows code harness · 多個 Muse 帳戶隔離登入 · 額度總覽</p>
+      <p>Codex CLI × Grok Bots 混合形式 · 多個 Muse 帳戶 · 額度總覽</p>
     </div>
     <div class="top-actions">
+      <label class="mode-label">審批模式
+        <select id="modeSelect">
+          <option value="ask">ask（逐一批准）</option>
+          <option value="auto-safe">auto-safe（安全指令自動）</option>
+          <option value="read-only">read-only（唯讀）</option>
+        </select>
+      </label>
       <button id="openWorkspaceBtn" type="button">開啟專案資料夾</button>
       <button id="sortQuotaBtn" type="button">依剩餘額度排序</button>
     </div>
@@ -21,6 +28,34 @@
 
   <main class="layout">
     <aside class="panel accounts-panel">
+      <section>
+        <div class="section-title">
+          <h2>Bots 隊伍</h2>
+          <span id="botCount" class="muted"></span>
+        </div>
+        <div id="botList" class="bot-list"></div>
+        <p class="hint">每個 Bot 有角色與常駐指示，綁定一個 Muse 帳戶，或用 auto 依剩餘額度自動路由。派工：<code>/code 修好登入</code>、交接：<code>/handoff Reviewer 看 diff</code>、群發：<code>/all 檢查現況</code>。</p>
+        <details class="card">
+          <summary>新增 Bot</summary>
+          <label>名稱<input id="newBotName" placeholder="例如：Researcher"></label>
+          <label>角色
+            <select id="newBotRole">
+              <option value="planner">planner</option>
+              <option value="coder" selected>coder</option>
+              <option value="reviewer">reviewer</option>
+              <option value="tester">tester</option>
+              <option value="researcher">researcher</option>
+              <option value="custom">custom</option>
+            </select>
+          </label>
+          <label>常駐指示<input id="newBotInstructions" placeholder="這個 Bot 做事的原則"></label>
+          <label>Routine（分鐘，≥5，留空=無）<input id="newBotRoutine" type="number" min="5" step="5" placeholder="例如 60"></label>
+          <button id="addBotBtn" type="button" class="primary">新增 Bot</button>
+        </details>
+        <h3 class="subhead">任務收件匣</h3>
+        <div id="taskList" class="task-list"></div>
+      </section>
+
       <section>
         <div class="section-title">
           <h2>Muse 帳戶</h2>
@@ -55,6 +90,19 @@
     </aside>
 
     <section class="panel code-panel">
+      <section class="console">
+        <div class="section-title">
+          <h2>Session console</h2>
+          <span id="consoleMeta" class="muted"></span>
+        </div>
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+        <div id="approvalQueue" class="approval-queue"></div>
+        <div class="composer">
+          <input id="composerInput" placeholder="輸入任務，或 /plan /code /review /test /run /handoff /all /quota /help">
+          <button id="composerSendBtn" type="button" class="primary">送出</button>
+        </div>
+      </section>
+
       <div class="section-title">
         <h2>Code workspace</h2>
         <span id="workspaceRoot" class="muted ellipsis">尚未開啟資料夾</span>
@@ -112,6 +160,8 @@
   </main>
 
   <script src="../lib/quota.js"></script>
+  <script src="../lib/bots.js"></script>
+  <script src="../lib/commands.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

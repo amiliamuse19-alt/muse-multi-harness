@@ -145,3 +145,50 @@ h3 { font-size: 14px; }
   body { overflow: auto; }
   .layout { height: auto; }
 }
+
+/* v0.2 hybrid: bots roster + session console */
+select {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #12151c;
+  color: var(--text);
+  padding: 8px 9px;
+  margin-top: 5px;
+  width: 100%;
+}
+.mode-label { margin: 0; display: flex; align-items: center; gap: 8px; }
+.mode-label select { width: auto; margin-top: 0; }
+.subhead { margin: 16px 0 8px; }
+.bot-list, .task-list { display: grid; gap: 8px; }
+.bot-card { text-align: left; width: 100%; padding: 10px 12px; border-radius: 13px; }
+.bot-card.active { border-color: var(--accent-2); box-shadow: 0 0 0 1px var(--accent-2) inset; }
+.bot-head { display: flex; justify-content: space-between; gap: 8px; }
+.bot-name { font-weight: 700; }
+.bot-role { color: var(--accent); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.bot-status { font-size: 12px; }
+.bot-status.working { color: var(--accent); }
+.bot-status.waiting { color: var(--warn); }
+.bot-status.blocked { color: var(--critical); }
+.bot-status.done { color: var(--ok); }
+.task-card { border: 1px solid var(--line); border-radius: 11px; padding: 9px 11px; background: rgba(255,255,255,.018); }
+.task-card .meta { margin-top: 3px; }
+.task-actions { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+.task-actions button { padding: 3px 9px; font-size: 12px; }
+details.card summary { cursor: pointer; font-weight: 600; }
+.console { border: 1px solid var(--line); border-radius: 14px; padding: 13px; margin-bottom: 14px; background: #141720; }
+.transcript {
+  max-height: 300px; min-height: 150px; overflow: auto;
+  font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; line-height: 1.55;
+  white-space: pre-wrap; word-break: break-word;
+}
+.transcript .ev { padding: 5px 0; border-bottom: 1px dashed rgba(255,255,255,.06); }
+.transcript .ev .tag { color: var(--accent-2); }
+.transcript .ev.user .tag { color: var(--accent); }
+.transcript .ev.approval .tag { color: var(--warn); }
+.transcript .ev.error .tag { color: var(--critical); }
+.composer { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 10px; }
+.composer input { margin-top: 0; font-family: Consolas, monospace; }
+.approval-queue { display: grid; gap: 8px; margin-top: 10px; }
+.approval-card { border: 1px solid var(--warn); border-radius: 11px; padding: 10px 12px; }
+.approval-card code { display: block; margin: 6px 0; font-family: Consolas, monospace; }
+.code-panel { overflow: auto; }

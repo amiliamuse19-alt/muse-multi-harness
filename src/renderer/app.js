@@ -8,6 +8,12 @@ const state = {
   currentFile: null,
   dirty: false,
   lastGitStatus: '',
+  bots: [],
+  tasks: [],
+  events: [],
+  mode: 'ask',
+  activeBotId: null,
+  approvals: [],
 };
 
 function setStatus(message, isError = false) {
@@ -201,6 +207,11 @@ function buildPrompt() {
     '- Explain what changed and how to verify it.',
     '- Do not invent APIs, quota values, or test results.',
   ];
+  const bot = activeBot();
+  if (bot) {
+    lines.push('', '## Bot', `${bot.name} (${bot.role})`);
+    if (bot.instructions) lines.push(`Standing instructions: ${bot.instructions}`);
+  }
   if (account) lines.push('', `## Selected Muse account`, account.label);
   if (state.workspace) lines.push('', '## Workspace', state.workspace.root);
   if ($('includeFile').checked && state.currentFile) {
@@ -319,6 +330,32 @@ function bindEvents() {
     runAndShow('git diff --stat', () => window.harness.gitDiffStat());
   });
 
+  $('addBotBtn').addEventListener('click', () => {
+    try {
+      const bot = window.MuseBots.createBot({
+        name: $('newBotName').value,
+        role: $('newBotRole').value,
+        instructions: $('newBotInstructions').value,
+        routineMinutes: $('newBotRoutine').value || null,
+      });
+      state.bots.push(bot);
+      $('newBotName').value = '';
+      $('newBotInstructions').value = '';
+      $('newBotRoutine').value = '';
+      logEvent('note', `Bot @${bot.name} (${bot.role}) joined the roster.`, bot.id);
+      selectBot(bot.id);
+    } catch (error) { setStatus(error.message, true); }
+  });
+  $('composerSendBtn').addEventListener('click', handleComposer);
+  $('composerInput').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') handleComposer();
+  });
+  $('modeSelect').addEventListener('change', () => {
+    state.mode = $('modeSelect').value;
+    persistState();
+    logEvent('note', `Approval mode = ${state.mode}`);
+  });
+
   $('reloadMuseBtn').addEventListener('click', () => mountWebview(activeAccount()));
   $('copyPromptBtn').addEventListener('click', async () => {
     try {
@@ -328,6 +365,280 @@ function bindEvents() {
   });
 }
 
+/* ---- v0.2 hybrid: Bots roster + session console ---- */
+
+function activeBot() {
+  return state.bots.find((bot) => bot.id === state.activeBotId) || state.bots[0] || null;
+}
+
+function persistState() {
+  window.harness.saveState({
+    bots: state.bots, tasks: state.tasks, events: state.events, mode: state.mode,
+  }).catch((error) => setStatus(`儲存狀態失敗：${error.message}`, true));
+}
+
+function logEvent(type, text, botId = null, taskId = null) {
+  state.events.push(window.MuseBots.createEvent({ type, text, botId, taskId }));
+  if (state.events.length > 500) state.events = state.events.slice(-500);
+  renderTranscript();
+  persistState();
+}
+
+function renderTranscript() {
+  const el = $('transcript');
+  el.innerHTML = state.events.slice(-120).map((event) => {
+    const bot = state.bots.find((b) => b.id === event.botId);
+    const tag = bot ? `@${bot.name}` : event.type;
+    const time = new Intl.DateTimeFormat('zh-Hant', { hour: '2-digit', minute: '2-digit' }).format(new Date(event.ts));
+    return `<div class="ev ${escapeHtml(event.type)}"><span class="tag">[${time} ${escapeHtml(tag)}]</span> ${escapeHtml(event.text)}</div>`;
+  }).join('') || '<div class="ev">尚無紀錄。輸入 /help 看指令，或直接派一個任務。</div>';
+  el.scrollTop = el.scrollHeight;
+  const bot = activeBot();
+  $('consoleMeta').textContent = bot ? `@${bot.name} · mode=${state.mode}` : `mode=${state.mode}`;
+}
+
+function renderBots() {
+  $('botCount').textContent = `${state.bots.length} bots`;
+  $('botList').innerHTML = state.bots.map((bot) => {
+    const status = window.MuseBots.botStatusFromTasks(bot, state.tasks);
+    const routed = window.MuseBots.routeBotToAccount(bot, state.accounts);
+    const accountLabel = routed.account ? routed.account.label : '未綁帳戶';
+    const routeNote = bot.accountId ? 'bound' : `auto · ${routed.reason}`;
+    return `
+      <button type="button" class="bot-card ${bot.id === state.activeBotId ? 'active' : ''}" data-bot-id="${escapeHtml(bot.id)}">
+        <span class="bot-head"><span class="bot-name">@${escapeHtml(bot.name)}</span><span class="bot-role">${escapeHtml(bot.role)}</span></span>
+        <span class="meta" style="display:block">
+          <span class="bot-status ${status}">● ${status}</span> · ${escapeHtml(accountLabel)} (${escapeHtml(routeNote)})
+          ${bot.routine ? `· routine 每 ${bot.routine.everyMinutes} 分鐘` : ''}
+          ${bot.instructions ? `<br>${escapeHtml(bot.instructions)}` : ''}
+        </span>
+      </button>`;
+  }).join('');
+  $('botList').querySelectorAll('[data-bot-id]').forEach((card) => {
+    card.addEventListener('click', () => selectBot(card.dataset.botId));
+  });
+  renderTasks();
+  renderTranscript();
+}
+
+function renderTasks() {
+  const open = state.tasks.filter((t) => t.status !== 'done').slice(-12).reverse();
+  $('taskList').innerHTML = open.map((task) => {
+    const bot = state.bots.find((b) => b.id === task.botId);
+    return `
+      <div class="task-card">
+        <div>${escapeHtml(task.title)}</div>
+        <div class="meta">@${escapeHtml(bot?.name || '-')} · ${escapeHtml(task.status)}${task.handoffFrom ? ' · handoff' : ''}</div>
+        <div class="task-actions">
+          <button type="button" data-task="${escapeHtml(task.id)}" data-next="working">開始</button>
+          <button type="button" data-task="${escapeHtml(task.id)}" data-next="blocked">卡住</button>
+          <button type="button" data-task="${escapeHtml(task.id)}" data-next="done">完成</button>
+          <button type="button" data-dispatch="${escapeHtml(task.id)}">組提示詞</button>
+        </div>
+      </div>`;
+  }).join('') || '<p class="hint">收件匣是空的。</p>';
+
+  $('taskList').querySelectorAll('[data-task]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const index = state.tasks.findIndex((t) => t.id === button.dataset.task);
+      if (index < 0) return;
+      try {
+        state.tasks[index] = window.MuseBots.transitionTask(state.tasks[index], button.dataset.next);
+        logEvent('task', `Task ${state.tasks[index].status}: ${state.tasks[index].title}`, state.tasks[index].botId, state.tasks[index].id);
+        renderBots();
+      } catch (error) { setStatus(error.message, true); }
+    });
+  });
+  $('taskList').querySelectorAll('[data-dispatch]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const task = state.tasks.find((t) => t.id === button.dataset.dispatch);
+      if (!task) return;
+      if (task.botId) selectBot(task.botId);
+      $('taskInput').value = task.detail ? `${task.title}\n\n${task.detail}` : task.title;
+      setStatus('已把任務放進提示詞組裝區，按「組裝並複製」貼到 Muse。');
+    });
+  });
+}
+
+function selectBot(id) {
+  state.activeBotId = id;
+  const bot = activeBot();
+  if (bot) {
+    const routed = window.MuseBots.routeBotToAccount(bot, state.accounts);
+    if (routed.account && routed.account.id !== state.activeAccountId) {
+      selectAccount(routed.account.id);
+    }
+  }
+  renderBots();
+}
+
+function createTaskForBot(bot, title, detail = '') {
+  const routed = window.MuseBots.routeBotToAccount(bot, state.accounts);
+  const task = window.MuseBots.createTask({
+    title, detail, botId: bot.id, accountId: routed.account?.id || null, status: 'inbox',
+  });
+  state.tasks.push(task);
+  logEvent('task', `New task for @${bot.name} (${routed.account?.label || 'no account'}): ${title}`, bot.id, task.id);
+  $('taskInput').value = detail ? `${title}\n\n${detail}` : title;
+  renderBots();
+  return task;
+}
+
+function findBotByName(name) {
+  return state.bots.find((b) => b.name.toLowerCase() === String(name || '').toLowerCase()) || null;
+}
+
+function renderApprovals() {
+  $('approvalQueue').innerHTML = state.approvals.map((approval) => `
+    <div class="approval-card">
+      <strong>等待批准</strong> <span class="muted">${escapeHtml(approval.reason)}</span>
+      <code>${escapeHtml(approval.command)}</code>
+      <div class="row compact">
+        <button type="button" class="primary" data-approve="${escapeHtml(approval.id)}">批准並執行</button>
+        <button type="button" data-reject="${escapeHtml(approval.id)}">拒絕</button>
+      </div>
+    </div>`).join('');
+  $('approvalQueue').querySelectorAll('[data-approve]').forEach((button) => {
+    button.addEventListener('click', () => resolveApproval(button.dataset.approve, true));
+  });
+  $('approvalQueue').querySelectorAll('[data-reject]').forEach((button) => {
+    button.addEventListener('click', () => resolveApproval(button.dataset.reject, false));
+  });
+}
+
+async function executeCommand(command, botId = null) {
+  logEvent('tool', `$ ${command}`, botId);
+  const output = await runAndShow(command, () => window.harness.runCommand(command));
+  logEvent('tool', output.slice(0, 3000), botId);
+  return output;
+}
+
+async function resolveApproval(id, approved) {
+  const index = state.approvals.findIndex((a) => a.id === id);
+  if (index < 0) return;
+  const [approval] = state.approvals.splice(index, 1);
+  renderApprovals();
+  if (!approved) {
+    logEvent('approval', `Rejected: ${approval.command}`, approval.botId);
+    return;
+  }
+  logEvent('approval', `Approved: ${approval.command}`, approval.botId);
+  await executeCommand(approval.command, approval.botId);
+}
+
+async function handleComposer() {
+  const raw = $('composerInput').value.trim();
+  if (!raw) return;
+  $('composerInput').value = '';
+  const parsed = window.MuseCommands.parseSlash(raw);
+  const bot = activeBot();
+  logEvent('user', raw, bot?.id || null);
+
+  try {
+    if (parsed.type === 'help') return logEvent('note', window.MuseCommands.helpText());
+    if (parsed.type === 'unknown') return logEvent('error', `Unknown command /${parsed.name}. Try /help.`);
+    if (parsed.type === 'mode') {
+      if (!window.MuseCommands.MODES.includes(parsed.mode)) {
+        return logEvent('error', `Mode must be one of: ${window.MuseCommands.MODES.join(', ')}`);
+      }
+      state.mode = parsed.mode;
+      $('modeSelect').value = state.mode;
+      persistState();
+      return logEvent('note', `Approval mode = ${state.mode}`);
+    }
+    if (parsed.type === 'bot') {
+      const target = findBotByName(parsed.text);
+      if (!target) return logEvent('error', `No bot named ${parsed.text}.`);
+      selectBot(target.id);
+      return logEvent('note', `Selected @${target.name}.`, target.id);
+    }
+    if (parsed.type === 'quota') {
+      const lines = state.accounts.map((account) => {
+        const q = window.MuseQuota.computeQuota(account.quota);
+        return `${account.label}: ${q.remainingPercent === null ? 'unknown' : `${q.remainingPercent.toFixed(1)}% left`} (${q.plan})${q.stale ? ' [stale]' : ''}`;
+      });
+      return logEvent('note', lines.join('\n') || 'No accounts yet.');
+    }
+    if (parsed.type === 'status' || parsed.type === 'diff') {
+      const label = parsed.type === 'status' ? 'git status --short --branch' : 'git diff --stat';
+      const runner = parsed.type === 'status' ? () => window.harness.gitStatus() : () => window.harness.gitDiffStat();
+      const output = await runAndShow(label, runner);
+      if (parsed.type === 'status') state.lastGitStatus = output;
+      return logEvent('tool', output.slice(0, 3000), bot?.id || null);
+    }
+    if (parsed.type === 'run') {
+      const decision = window.MuseCommands.decideApproval(state.mode, parsed.text);
+      if (decision.action === 'block') return logEvent('error', `${decision.reason} Command: ${parsed.text}`, bot?.id || null);
+      if (decision.action === 'allow') return executeCommand(parsed.text, bot?.id || null);
+      state.approvals.push({
+        id: `approval-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+        command: parsed.text, reason: decision.reason, botId: bot?.id || null,
+      });
+      renderApprovals();
+      return logEvent('approval', `Queued for approval (${decision.kind}): ${parsed.text}`, bot?.id || null);
+    }
+    if (parsed.type === 'handoff') {
+      const target = findBotByName(parsed.botName);
+      if (!target) return logEvent('error', `No bot named ${parsed.botName}.`);
+      const latest = [...state.tasks].reverse().find((t) => t.status !== 'done');
+      if (!latest) return logEvent('error', 'No open task to hand off.');
+      const handed = window.MuseBots.handoffTask(latest, target, parsed.text);
+      state.tasks.push(handed);
+      logEvent('task', `Handoff → @${target.name}: ${handed.title}${parsed.text ? ` (${parsed.text})` : ''}`, target.id, handed.id);
+      selectBot(target.id);
+      return;
+    }
+    if (parsed.type === 'all') {
+      if (!parsed.text) return logEvent('error', 'Usage: /all <task>');
+      for (const each of state.bots) createTaskForBot(each, parsed.text);
+      return logEvent('note', `Fanned out to ${state.bots.length} bots.`);
+    }
+    if (parsed.type === 'done') {
+      const latest = [...state.tasks].reverse().find((t) => t.status === 'working' || t.status === 'inbox' || t.status === 'queued');
+      if (!latest) return logEvent('error', 'No open task to finish.');
+      const index = state.tasks.findIndex((t) => t.id === latest.id);
+      state.tasks[index] = window.MuseBots.transitionTask(latest, 'done');
+      logEvent('task', `Done: ${latest.title}`, latest.botId, latest.id);
+      return renderBots();
+    }
+    // /plan /code /review /test /task and plain text all create a task.
+    const role = window.MuseCommands.ROLE_FOR_COMMAND[parsed.type];
+    const target = role
+      ? state.bots.find((b) => b.role === role) || bot
+      : bot;
+    if (!target) return logEvent('error', 'Create a bot first.');
+    if (!parsed.text) return logEvent('error', `Usage: /${parsed.type} <task>`);
+    selectBot(target.id);
+    createTaskForBot(target, parsed.text);
+  } catch (error) {
+    logEvent('error', error.message, bot?.id || null);
+  }
+}
+
+function checkRoutines() {
+  const due = window.MuseBots.dueRoutines(state.bots);
+  for (const bot of due) {
+    bot.routine.lastRunAt = new Date().toISOString();
+    createTaskForBot(bot, bot.routine.label, 'Routine task created by the harness while the app is open.');
+  }
+  if (due.length) persistState();
+}
+
+async function initHybrid() {
+  const saved = await window.harness.loadState();
+  state.bots = saved.bots;
+  state.tasks = saved.tasks;
+  state.events = saved.events;
+  state.mode = saved.mode;
+  state.activeBotId = state.bots[0]?.id || null;
+  $('modeSelect').value = state.mode;
+  await refreshAccounts();
+  if (state.activeBotId) selectBot(state.activeBotId);
+  renderBots();
+  checkRoutines();
+  setInterval(checkRoutines, 60_000);
+}
+
 bindEvents();
 renderFiles();
-refreshAccounts().catch((error) => setStatus(error.message, true));
+initHybrid().catch((error) => setStatus(error.message, true));
