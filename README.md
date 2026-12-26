@@ -2,7 +2,7 @@
 
 一個 Windows 優先的 code harness 原型，採 **Codex CLI × Grok Bots 混合形式**：左邊是 Bots 隊伍與多個 Muse 帳戶額度，中間是 Codex 式 session console（slash 指令、審批佇列、transcript），右邊是所選 Bot 綁定帳戶的 Muse 官方頁面。
 
-> 狀態：v0.2 prototype。這是非官方社群專案，與 Meta / Muse / OpenAI / xAI 官方無關；混合形式只借用公開的互動模式，不複製任何產品的程式碼或私有 API。
+> 狀態：v0.2.1 prototype（已修復獨立審計指出的審批繞過、換行改寫、匯入清空等問題，見 CHANGELOG）。這是非官方社群專案，與 Meta / Muse / OpenAI / xAI 官方無關；混合形式只借用公開的互動模式，不複製任何產品的程式碼或私有 API。
 
 ## 現在能做什麼
 
@@ -35,7 +35,7 @@
 ```powershell
 git clone https://github.com/amiliamuse19-alt/muse-multi-harness.git
 cd muse-multi-harness
-npm install
+npm ci
 npm start
 ```
 

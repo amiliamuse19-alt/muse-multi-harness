@@ -18,8 +18,8 @@
   },
   "description": "Windows code harness hybrid: Codex-CLI-style session console + Grok-Bots-style roster, across multiple isolated Muse accounts with a quota dashboard",
   "devDependencies": {
-    "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.0.0"
   },
   "license": "MIT",
   "main": "src/main.js",
@@ -31,7 +31,7 @@
     "start": "electron .",
     "test": "node --test"
   },
-  "version": "0.2.0",
+  "version": "0.2.1",
   "bin": {
     "muse-harness": "bin/muse-harness.js"
   }

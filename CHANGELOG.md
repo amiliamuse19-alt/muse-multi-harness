@@ -1,0 +1,50 @@
+# Changelog
+
+## 0.2.1 — audit fixes (2026-12-26)
+
+An independent read-only audit of commit `5619c1c` found no malicious code or
+leaked secrets, but several safety and data-loss issues. Fixed:
+
+- **Approval allowlist bypass**: safe commands are now argv-parsed and
+  matched argument-by-argument; shell metacharacters (`$()`, pipes,
+  redirection, chaining) are never safe, `git branch -D` / `git log
+  --output=…` no longer pass, and safe commands run via `execFile` without a
+  shell. The main process re-checks the persisted approval mode for every
+  command, including the manual terminal panel; read-only mode blocks
+  everything non-safe there too.
+- **Editor data loss**: CRLF line endings and UTF-8 BOM are preserved on
+  save, non-UTF-8 files (e.g. Big5) are refused instead of being decoded
+  into mojibake, saving detects external changes and asks before
+  overwriting, and switching workspace with unsaved edits prompts first.
+- **Import wiping accounts**: malformed/non-array imports are rejected with
+  the existing list untouched; a backup of the previous list is kept.
+- **State robustness**: serialized atomic writes with unique temp files,
+  corrupt state/accounts files are backed up and recovered from instead of
+  aborting startup, and desktop/CLI state saves merge by id so neither side
+  overwrites the other's new work.
+- **Process handling**: command timeout kills the whole process tree
+  (`taskkill /T` on Windows, process group elsewhere); PowerShell output is
+  forced to UTF-8; missing git no longer reports `[exit 0]`.
+- **Electron hardening**: upgraded Electron 33 → 45.8.2 with a committed
+  `package-lock.json`; embedded pages are denied camera/mic/location
+  permissions; deleting an account clears its session storage.
+- **Feature gaps**: Bots can be bound to an account in the UI and CLI
+  (`--account-id`), routines can be disabled and no longer pile up duplicate
+  tasks or clobber the prompt box, Bots can be deleted, the quota bar
+  renders under the app CSP, quota snapshots from before a passed reset are
+  treated as expired instead of being routed by, saving quota no longer
+  reloads the Muse page, and opening a drive root works.
+
+Regression tests cover the bypass strings, malformed import, expired quota
+snapshot, and state merge. 23 tests total.
+
+## 0.2.0 — hybrid form
+
+Codex-CLI-style session console (slash commands, approval modes, CLI
+companion) × Grok-Bots-style roster (roles, routines, handoffs, quota-aware
+account routing).
+
+## 0.1.0 — first prototype
+
+Multi-account isolated Muse sign-in, quota snapshot dashboard, local
+workspace editor, PowerShell/git runner, prompt builder.
