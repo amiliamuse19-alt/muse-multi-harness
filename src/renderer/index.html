@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src https://muse.ai https://*.muse.ai">
+  <title>Muse Multi Harness</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Muse Multi Harness</h1>
+      <p>Windows code harness · 多個 Muse 帳戶隔離登入 · 額度總覽</p>
+    </div>
+    <div class="top-actions">
+      <button id="openWorkspaceBtn" type="button">開啟專案資料夾</button>
+      <button id="sortQuotaBtn" type="button">依剩餘額度排序</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel accounts-panel">
+      <section>
+        <div class="section-title">
+          <h2>Muse 帳戶</h2>
+          <span id="accountCount" class="muted"></span>
+        </div>
+        <div id="accountList" class="account-list"></div>
+        <p class="hint">每個帳戶使用獨立的 Electron session partition，cookies 與 local storage 不會互相覆蓋。密碼只在 Muse 官方登入頁輸入，本程式不保存密碼。</p>
+      </section>
+
+      <section class="card">
+        <h3>新增帳戶</h3>
+        <label>顯示名稱<input id="newLabel" placeholder="例如：Amilia / 工作帳戶"></label>
+        <label>備註<input id="newNote" placeholder="可留空"></label>
+        <button id="addAccountBtn" type="button" class="primary">新增並切換</button>
+      </section>
+
+      <section class="card" id="quotaEditor">
+        <h3>更新所選帳戶額度</h3>
+        <p class="hint">v0.1 沒有假裝即時同步：請依 Muse 顯示的用量手動更新，或匯入 JSON。欄位留空代表未知。</p>
+        <label>方案<input id="quotaPlan" placeholder="Free / Power / …"></label>
+        <label>已用百分比<input id="quotaUsed" type="number" min="0" max="100" step="0.1" placeholder="例如 37"></label>
+        <label>週期總額度 tokens<input id="quotaAllowance" type="number" min="0" step="1" placeholder="例如 100000000"></label>
+        <label>額外 tokens<input id="quotaExtra" type="number" min="0" step="1" placeholder="0"></label>
+        <label>重置時間<input id="quotaReset" type="datetime-local"></label>
+        <button id="saveQuotaBtn" type="button" class="primary">儲存額度快照</button>
+        <div class="row">
+          <button id="exportBtn" type="button">複製匯出 JSON</button>
+          <label class="file-button">匯入 JSON<input id="importInput" type="file" accept="application/json"></label>
+          <button id="removeAccountBtn" type="button">刪除所選帳戶</button>
+        </div>
+      </section>
+    </aside>
+
+    <section class="panel code-panel">
+      <div class="section-title">
+        <h2>Code workspace</h2>
+        <span id="workspaceRoot" class="muted ellipsis">尚未開啟資料夾</span>
+      </div>
+      <div class="code-grid">
+        <nav id="fileTree" class="file-tree" aria-label="Files"></nav>
+        <div class="editor-wrap">
+          <div class="editor-bar">
+            <span id="currentFile" class="ellipsis">未開啟檔案</span>
+            <span id="dirtyMark" class="dirty"></span>
+            <button id="saveFileBtn" type="button">儲存 Ctrl+S</button>
+          </div>
+          <textarea id="editor" spellcheck="false" placeholder="開啟專案後點左邊檔案。這是 v0.1 純文字編輯器，適合快速改小檔案；大型重構請先用你慣用的 IDE。"></textarea>
+        </div>
+      </div>
+
+      <section class="terminal card">
+        <div class="section-title">
+          <h3>本機終端（Windows: PowerShell）</h3>
+          <div class="row compact">
+            <button id="gitStatusBtn" type="button">git status</button>
+            <button id="gitDiffBtn" type="button">git diff --stat</button>
+          </div>
+        </div>
+        <p class="hint">指令會在你的電腦、專案資料夾內執行。請只執行你看得懂的指令。</p>
+        <div class="command-row">
+          <input id="commandInput" placeholder="例如：npm test">
+          <button id="runCommandBtn" type="button" class="primary">執行</button>
+        </div>
+        <pre id="terminalOutput" aria-live="polite"></pre>
+      </section>
+    </section>
+
+    <section class="panel muse-panel">
+      <div class="section-title">
+        <h2 id="activeAccountTitle">Muse</h2>
+        <button id="reloadMuseBtn" type="button">重新載入</button>
+      </div>
+      <div id="webviewHost" class="webview-host">
+        <div class="empty-state">先在左邊新增或選擇一個 Muse 帳戶，再在這裡用官方頁面登入。</div>
+      </div>
+
+      <section class="card prompt-card">
+        <h3>任務提示詞組裝</h3>
+        <label>要 Muse 做什麼？
+          <textarea id="taskInput" rows="5" placeholder="例如：檢查這個檔案的錯誤處理，提出最小修改，不要改公開 API。"></textarea>
+        </label>
+        <label class="check"><input id="includeFile" type="checkbox" checked> 附上目前開啟的檔案內容</label>
+        <label class="check"><input id="includeGit" type="checkbox"> 附上最近一次 git status 輸出</label>
+        <button id="copyPromptBtn" type="button" class="primary">組裝並複製提示詞</button>
+        <p class="hint">v0.1 不用非官方方式自動送訊息。複製後貼到右邊所選帳戶的 Muse 對話即可。</p>
+        <div id="statusLine" class="status" role="status"></div>
+      </section>
+    </section>
+  </main>
+
+  <script src="../lib/quota.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
