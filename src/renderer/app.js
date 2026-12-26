@@ -62,10 +62,10 @@ function renderAccounts() {
             <span class="plan">${escapeHtml(q.plan)}</span>
           </span>
           <span class="quota-line"><span>${remaining}${tokens}</span><span>${q.usedPercent === null ? '' : `已用 ${q.usedPercent.toFixed(1)}%`}</span></span>
-          <span class="bar ${q.status}" style="display:block"><span style="display:block;height:100%;width:${width}%;background:inherit"></span></span>
-          <span class="meta" style="display:block">
+          <span class="bar ${q.status}"><span class="bar-fill" data-width="${width}"></span></span>
+          <span class="meta block">
             重置：${formatDate(q.resetAt)} · 更新：${formatDate(q.updatedAt)}（${escapeHtml(q.source)}）
-            ${q.stale ? '<span class="stale">· 快照可能過期</span>' : ''}
+            ${q.expired ? '<span class="stale">· 已過重置時間，請更新</span>' : q.stale ? '<span class="stale">· 快照可能過期</span>' : ''}
             ${account.note ? `<br>${escapeHtml(account.note)}` : ''}
           </span>
         </button>`;
@@ -74,9 +74,9 @@ function renderAccounts() {
     // The bar fill needs the status colour; set it after insertion to keep markup simple.
     list.querySelectorAll('.account-card').forEach((card, index) => {
       const q = window.MuseQuota.computeQuota(state.accounts[index].quota);
-      const fill = card.querySelector('.bar > span');
+      const fill = card.querySelector('.bar-fill');
       const colours = { ok: 'var(--ok)', warn: 'var(--warn)', critical: 'var(--critical)', unknown: '#565d6d' };
-      if (fill) fill.style.background = colours[q.status];
+      if (fill) { fill.style.background = colours[q.status]; fill.style.width = `${fill.dataset.width}%`; }
       card.addEventListener('click', () => selectAccount(card.dataset.accountId));
     });
   }
@@ -122,26 +122,36 @@ function selectAccount(id) {
   mountWebview(activeAccount());
 }
 
-async function refreshAccounts(preferredId = state.activeAccountId) {
+async function refreshAccounts(preferredId = state.activeAccountId, { remount = true } = {}) {
   state.accounts = await window.harness.listAccounts();
   state.activeAccountId = state.accounts.some((a) => a.id === preferredId)
     ? preferredId
     : state.accounts[0]?.id || null;
   renderAccounts();
-  mountWebview(activeAccount());
+  populateBotAccountSelect();
+  if (remount) mountWebview(activeAccount());
+}
+
+function populateBotAccountSelect() {
+  const select = $('newBotAccount');
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = '<option value="">auto（依剩餘額度）</option>' + state.accounts
+    .map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)}</option>`).join('');
+  select.value = [...select.options].some((o) => o.value === current) ? current : '';
 }
 
 function renderFiles() {
   $('workspaceRoot').textContent = state.workspace?.root || '尚未開啟資料夾';
   const tree = $('fileTree');
   if (!state.workspace) {
-    tree.innerHTML = '<p class="hint" style="padding:8px">開啟資料夾後顯示檔案。</p>';
+    tree.innerHTML = '<p class="hint padded">開啟資料夾後顯示檔案。</p>';
     return;
   }
   tree.innerHTML = state.workspace.files.map((file) => `
     <button type="button" data-path="${escapeHtml(file.path)}" class="${state.currentFile?.path === file.path ? 'active' : ''}">
       ${escapeHtml(file.relativePath)}
-    </button>`).join('') || '<p class="hint" style="padding:8px">沒有可顯示的檔案。</p>';
+    </button>`).join('') || '<p class="hint padded">沒有可顯示的檔案。</p>';
 
   tree.querySelectorAll('button[data-path]').forEach((button) => {
     button.addEventListener('click', () => openFile(button.dataset.path));
@@ -162,15 +172,25 @@ async function openFile(filePath) {
   }
 }
 
-async function saveFile() {
+async function saveFile(force = false) {
   if (!state.currentFile) return setStatus('尚未開啟檔案。', true);
   try {
-    await window.harness.writeFile(state.currentFile.path, $('editor').value);
+    const result = await window.harness.writeFile(state.currentFile.path, $('editor').value, {
+      eol: state.currentFile.eol,
+      bom: state.currentFile.bom,
+      expectedMtimeMs: state.currentFile.mtimeMs,
+      force,
+    });
     state.currentFile.content = $('editor').value;
+    state.currentFile.mtimeMs = result.mtimeMs;
     state.dirty = false;
     $('dirtyMark').textContent = '';
-    setStatus(`已儲存 ${state.currentFile.relativePath}`);
+    setStatus(`已儲存 ${state.currentFile.relativePath}（${state.currentFile.eol} 換行保留）`);
   } catch (error) {
+    if (!force && /changed on disk/.test(error.message)
+        && window.confirm('檔案已被其他程式（IDE/AI）改過。確定要覆蓋嗎？')) {
+      return saveFile(true);
+    }
     setStatus(error.message, true);
   }
 }
@@ -249,7 +269,8 @@ function bindEvents() {
         resetAt: $('quotaReset').value ? new Date($('quotaReset').value).toISOString() : null,
         source: 'manual',
       });
-      await refreshAccounts(account.id);
+      await refreshAccounts(account.id, { remount: false });
+      renderBots();
       setStatus('額度快照已儲存。');
     } catch (error) { setStatus(error.message, true); }
   });
@@ -280,6 +301,10 @@ function bindEvents() {
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed) || !parsed.length) {
+        throw new Error('匯入檔必須是非空的帳戶 JSON 陣列；目前帳戶未被更動。');
+      }
+      if (!window.confirm(`匯入 ${parsed.length} 個帳戶並取代目前 ${state.accounts.length} 個？舊清單會先備份。`)) return;
       state.accounts = await window.harness.replaceAccounts(parsed);
       state.activeAccountId = state.accounts[0]?.id || null;
       renderAccounts();
@@ -290,10 +315,13 @@ function bindEvents() {
   });
 
   $('openWorkspaceBtn').addEventListener('click', async () => {
+    if (state.dirty && !window.confirm('目前檔案尚未儲存，換資料夾會丟掉修改。確定嗎？')) return;
     const workspace = await window.harness.openWorkspace();
     if (!workspace) return;
     state.workspace = workspace;
     state.currentFile = null;
+    state.dirty = false;
+    $('dirtyMark').textContent = '';
     $('editor').value = '';
     $('currentFile').textContent = '未開啟檔案';
     renderFiles();
@@ -318,7 +346,7 @@ function bindEvents() {
 
   $('runCommandBtn').addEventListener('click', () => {
     const command = $('commandInput').value.trim();
-    if (command) runAndShow(command, () => window.harness.runCommand(command));
+    if (command) proposeCommand(command, activeBot()?.id || null);
   });
   $('commandInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') $('runCommandBtn').click();
@@ -337,6 +365,7 @@ function bindEvents() {
         role: $('newBotRole').value,
         instructions: $('newBotInstructions').value,
         routineMinutes: $('newBotRoutine').value || null,
+        accountId: $('newBotAccount').value || null,
       });
       state.bots.push(bot);
       $('newBotName').value = '';
@@ -404,18 +433,57 @@ function renderBots() {
     const routed = window.MuseBots.routeBotToAccount(bot, state.accounts);
     const accountLabel = routed.account ? routed.account.label : '未綁帳戶';
     const routeNote = bot.accountId ? 'bound' : `auto · ${routed.reason}`;
+    const accountOptions = ['<option value="">auto（依剩餘額度）</option>']
+      .concat(state.accounts.map((a) => `<option value="${escapeHtml(a.id)}" ${a.id === bot.accountId ? 'selected' : ''}>${escapeHtml(a.label)}</option>`))
+      .join('');
     return `
-      <button type="button" class="bot-card ${bot.id === state.activeBotId ? 'active' : ''}" data-bot-id="${escapeHtml(bot.id)}">
+      <div class="bot-card ${bot.id === state.activeBotId ? 'active' : ''}" data-bot-id="${escapeHtml(bot.id)}" role="button" tabindex="0">
         <span class="bot-head"><span class="bot-name">@${escapeHtml(bot.name)}</span><span class="bot-role">${escapeHtml(bot.role)}</span></span>
-        <span class="meta" style="display:block">
+        <span class="meta block">
           <span class="bot-status ${status}">● ${status}</span> · ${escapeHtml(accountLabel)} (${escapeHtml(routeNote)})
-          ${bot.routine ? `· routine 每 ${bot.routine.everyMinutes} 分鐘` : ''}
+          ${bot.routine ? `· routine 每 ${bot.routine.everyMinutes} 分鐘${bot.routine.enabled ? '' : '（已停用）'}` : ''}
           ${bot.instructions ? `<br>${escapeHtml(bot.instructions)}` : ''}
         </span>
-      </button>`;
+        <span class="bot-controls">
+          <select data-bind="${escapeHtml(bot.id)}" aria-label="綁定帳戶">${accountOptions}</select>
+          ${bot.routine ? `<button type="button" data-routine="${escapeHtml(bot.id)}">${bot.routine.enabled ? '停用 routine' : '啟用 routine'}</button>` : ''}
+          <button type="button" data-delete-bot="${escapeHtml(bot.id)}">刪除 Bot</button>
+        </span>
+      </div>`;
   }).join('');
   $('botList').querySelectorAll('[data-bot-id]').forEach((card) => {
-    card.addEventListener('click', () => selectBot(card.dataset.botId));
+    card.addEventListener('click', (event) => {
+      if (event.target.closest('select,button')) return;
+      selectBot(card.dataset.botId);
+    });
+  });
+  $('botList').querySelectorAll('[data-bind]').forEach((select) => {
+    select.addEventListener('change', () => {
+      const bot = state.bots.find((b) => b.id === select.dataset.bind);
+      if (!bot) return;
+      bot.accountId = select.value || null;
+      logEvent('note', `@${bot.name} account binding: ${bot.accountId ? state.accounts.find((a) => a.id === bot.accountId)?.label : 'auto'}`, bot.id);
+      selectBot(bot.id);
+    });
+  });
+  $('botList').querySelectorAll('[data-routine]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const bot = state.bots.find((b) => b.id === button.dataset.routine);
+      if (!bot?.routine) return;
+      bot.routine.enabled = !bot.routine.enabled;
+      logEvent('note', `@${bot.name} routine ${bot.routine.enabled ? 'enabled' : 'disabled'}.`, bot.id);
+      renderBots();
+    });
+  });
+  $('botList').querySelectorAll('[data-delete-bot]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const bot = state.bots.find((b) => b.id === button.dataset.deleteBot);
+      if (!bot || !window.confirm(`刪除 Bot @${bot.name}？它的未完成任務會保留但失去負責人。`)) return;
+      state.bots = state.bots.filter((b) => b.id !== bot.id);
+      if (state.activeBotId === bot.id) state.activeBotId = state.bots[0]?.id || null;
+      logEvent('note', `Bot @${bot.name} deleted.`);
+      renderBots();
+    });
   });
   renderTasks();
   renderTranscript();
@@ -472,14 +540,14 @@ function selectBot(id) {
   renderBots();
 }
 
-function createTaskForBot(bot, title, detail = '') {
+function createTaskForBot(bot, title, detail = '', { quiet = false } = {}) {
   const routed = window.MuseBots.routeBotToAccount(bot, state.accounts);
   const task = window.MuseBots.createTask({
     title, detail, botId: bot.id, accountId: routed.account?.id || null, status: 'inbox',
   });
   state.tasks.push(task);
   logEvent('task', `New task for @${bot.name} (${routed.account?.label || 'no account'}): ${title}`, bot.id, task.id);
-  $('taskInput').value = detail ? `${title}\n\n${detail}` : title;
+  if (!quiet) $('taskInput').value = detail ? `${title}\n\n${detail}` : title;
   renderBots();
   return task;
 }
@@ -506,9 +574,9 @@ function renderApprovals() {
   });
 }
 
-async function executeCommand(command, botId = null) {
+async function executeCommand(command, botId = null, approved = false) {
   logEvent('tool', `$ ${command}`, botId);
-  const output = await runAndShow(command, () => window.harness.runCommand(command));
+  const output = await runAndShow(command, () => window.harness.runCommand(command, { approved }));
   logEvent('tool', output.slice(0, 3000), botId);
   return output;
 }
@@ -523,7 +591,23 @@ async function resolveApproval(id, approved) {
     return;
   }
   logEvent('approval', `Approved: ${approval.command}`, approval.botId);
-  await executeCommand(approval.command, approval.botId);
+  await executeCommand(approval.command, approval.botId, true);
+}
+
+async function proposeCommand(command, botId = null) {
+  const decision = window.MuseCommands.decideApproval(state.mode, command);
+  if (decision.action === 'block') {
+    logEvent('error', `${decision.reason} Command: ${command}`, botId);
+    $('terminalOutput').textContent = `$ ${command}\n${decision.reason}`;
+    return;
+  }
+  if (decision.action === 'allow') return executeCommand(command, botId);
+  state.approvals.push({
+    id: `approval-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+    command, reason: decision.reason, botId,
+  });
+  renderApprovals();
+  logEvent('approval', `Queued for approval (${decision.kind}): ${command}`, botId);
 }
 
 async function handleComposer() {
@@ -567,15 +651,8 @@ async function handleComposer() {
       return logEvent('tool', output.slice(0, 3000), bot?.id || null);
     }
     if (parsed.type === 'run') {
-      const decision = window.MuseCommands.decideApproval(state.mode, parsed.text);
-      if (decision.action === 'block') return logEvent('error', `${decision.reason} Command: ${parsed.text}`, bot?.id || null);
-      if (decision.action === 'allow') return executeCommand(parsed.text, bot?.id || null);
-      state.approvals.push({
-        id: `approval-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
-        command: parsed.text, reason: decision.reason, botId: bot?.id || null,
-      });
-      renderApprovals();
-      return logEvent('approval', `Queued for approval (${decision.kind}): ${parsed.text}`, bot?.id || null);
+      if (!parsed.text) return logEvent('error', 'Usage: /run <command>');
+      return proposeCommand(parsed.text, bot?.id || null);
     }
     if (parsed.type === 'handoff') {
       const target = findBotByName(parsed.botName);
@@ -619,17 +696,25 @@ function checkRoutines() {
   const due = window.MuseBots.dueRoutines(state.bots);
   for (const bot of due) {
     bot.routine.lastRunAt = new Date().toISOString();
-    createTaskForBot(bot, bot.routine.label, 'Routine task created by the harness while the app is open.');
+    const alreadyOpen = state.tasks.some((t) => t.botId === bot.id && t.title === bot.routine.label && t.status !== 'done');
+    if (!alreadyOpen) {
+      createTaskForBot(bot, bot.routine.label, 'Routine task created by the harness while the app is open.', { quiet: true });
+    }
   }
   if (due.length) persistState();
 }
 
 async function initHybrid() {
-  const saved = await window.harness.loadState();
-  state.bots = saved.bots;
-  state.tasks = saved.tasks;
-  state.events = saved.events;
-  state.mode = saved.mode;
+  try {
+    const saved = await window.harness.loadState();
+    state.bots = saved.bots;
+    state.tasks = saved.tasks;
+    state.events = saved.events;
+    state.mode = saved.mode;
+  } catch (error) {
+    state.bots = window.MuseBots.defaultBots();
+    setStatus(`狀態載入失敗，已用預設值：${error.message}`, true);
+  }
   state.activeBotId = state.bots[0]?.id || null;
   $('modeSelect').value = state.mode;
   await refreshAccounts();
