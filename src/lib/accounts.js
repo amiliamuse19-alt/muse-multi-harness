@@ -83,12 +83,17 @@ function normalizeAccounts(value) {
  * least one usable row, or it is rejected instead of wiping the account list.
  */
 function validateAccountsImport(value) {
+  return validateAccountsImportWithReport(value).accounts;
+}
+
+/** Same validation, plus how many rows were dropped as malformed/duplicate. */
+function validateAccountsImportWithReport(value) {
   if (!Array.isArray(value)) {
     throw new Error('Import file must be a JSON array of accounts (see examples/quota-import.example.json).');
   }
   const accounts = normalizeAccounts(value);
   if (!accounts.length) throw new Error('Import file contains no usable accounts; nothing was changed.');
-  return accounts;
+  return { accounts, total: value.length, dropped: value.length - accounts.length };
 }
 
 function partitionFor(accountId) {
@@ -99,4 +104,4 @@ function partitionFor(accountId) {
   return `persist:muse-${accountId}`;
 }
 
-module.exports = { cleanLabel, cleanQuota, createAccount, normalizeAccounts, validateAccountsImport, partitionFor };
+module.exports = { cleanLabel, cleanQuota, createAccount, normalizeAccounts, validateAccountsImport, validateAccountsImportWithReport, partitionFor };

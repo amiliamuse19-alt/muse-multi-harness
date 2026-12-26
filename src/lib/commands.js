@@ -87,18 +87,38 @@
       });
     }
     if (prog === 'npm') {
-      if (args.length === 1 && args[0] === 'test') return true;
-      if (args.length === 2 && args[0] === 'run' && ['test', 'check', 'lint'].includes(args[1])) return true;
+      // Only --version is safe. `npm test` / `npm run <anything>` execute
+      // arbitrary code from package.json scripts, so they always need
+      // approval (see isScriptExecution) and are blocked in read-only mode.
       if (args.length === 1 && ['--version', '-v'].includes(args[0])) return true;
       return false;
     }
     if (prog === 'node') {
+      // `node --test` runs test files = arbitrary code execution, never safe.
       if (args.length === 1 && ['--version', '-v'].includes(args[0])) return true;
-      if (args[0] === '--test') return args.slice(1).every((a) => !a.startsWith('-'));
       return false;
     }
     if (['pwd', 'whoami'].includes(prog)) return args.length === 0;
     if (['ls', 'dir'].includes(prog)) return args.every((a) => !a.startsWith('-') || /^-[a-zA-Z]+$/.test(a));
+    return false;
+  }
+
+  /**
+   * True for commands that execute project-defined scripts/test files:
+   * npm test, npm run <script>, node --test, yarn/pnpm/bun equivalents.
+   * These run arbitrary code from the workspace, so they are never
+   * auto-approved in any mode — a human must approve each run.
+   */
+  function isScriptExecution(argv) {
+    if (!argv || !argv.length) return false;
+    const [program, ...args] = argv;
+    const prog = program.toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+    const sub = (args[0] || '').toLowerCase();
+    if (prog === 'node') return args.some((a) => a === '--test' || a.startsWith('--test='));
+    if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+      return ['test', 't', 'run', 'run-script', 'exec', 'x'].includes(sub);
+    }
+    if (['npx', 'bunx'].includes(prog)) return true;
     return false;
   }
 
@@ -114,6 +134,7 @@
     if (!text) return 'empty';
     const argv = parseArgv(text);
     if (argv && isSafeArgv(argv)) return 'safe';
+    if (argv && isScriptExecution(argv)) return 'script';
     if (RISKY_PATTERNS.some((p) => p.test(text))) return 'risky';
     if (!argv) return 'compound';
     return 'unknown';
@@ -126,13 +147,35 @@
     if (kind === 'empty') return { action: 'block', kind, reason: 'Empty command.' };
     if (effective === 'read-only') {
       return kind === 'safe'
-        ? { action: 'allow', kind, reason: 'Read/test command allowed in read-only mode.' }
-        : { action: 'block', kind, reason: `Blocked in read-only mode (${kind}).` };
+        ? { action: 'allow', kind, reason: 'Read-only allowlisted command allowed in read-only mode.' }
+        : { action: 'block', kind, reason: kind === 'script'
+          ? 'Blocked in read-only mode: test/run scripts execute arbitrary code.'
+          : `Blocked in read-only mode (${kind}).` };
     }
     if (effective === 'auto-safe' && kind === 'safe') {
-      return { action: 'allow', kind, reason: 'Allowlisted read/test command (argv-checked, no shell).' };
+      return { action: 'allow', kind, reason: 'Allowlisted read-only command (argv-checked, no shell).' };
+    }
+    if (kind === 'script') {
+      return { action: 'queue', kind, reason: 'Needs approval: test/run scripts execute arbitrary code from the workspace.' };
     }
     return { action: 'queue', kind, reason: `Needs approval (${kind}).` };
+  }
+
+  /**
+   * Main-process execution gate. `approved` must be exactly true (a human
+   * approved the queue item, or typed the command in the manual terminal)
+   * before anything non-safe may reach a shell. Unapproved non-safe
+   * commands are blocked here — they never fall through to the shell.
+   */
+  function decideExecution(mode, command, approved) {
+    const decision = decideApproval(mode, command);
+    if (decision.action === 'allow') return { ...decision, action: 'exec-safe' };
+    if (decision.action === 'block') return decision;
+    if (approved === true) {
+      // Even approved, allowlisted commands keep the no-shell path.
+      return { ...decision, action: decision.kind === 'safe' ? 'exec-safe' : 'shell' };
+    }
+    return { action: 'block', kind: decision.kind, reason: `Not approved: ${decision.reason}` };
   }
 
   const ROLE_FOR_COMMAND = { plan: 'planner', code: 'coder', review: 'reviewer', test: 'tester' };
@@ -156,5 +199,5 @@
     ].join('\n');
   }
 
-  return { SLASH, MODES, ROLE_FOR_COMMAND, parseSlash, parseArgv, isSafeArgv, classifyCommand, decideApproval, helpText };
+  return { SLASH, MODES, ROLE_FOR_COMMAND, parseSlash, parseArgv, isSafeArgv, isScriptExecution, classifyCommand, decideApproval, decideExecution, helpText };
 });
