@@ -278,12 +278,12 @@ function bindEvents() {
   $('removeAccountBtn').addEventListener('click', async () => {
     const account = activeAccount();
     if (!account) return setStatus('先選擇帳戶。', true);
-    if (!window.confirm(`刪除「${account.label}」的清單與額度紀錄？登入 session 不會被登出。`)) return;
+    if (!window.confirm(`刪除「${account.label}」的清單與額度紀錄？登入 session 也會一併清除（等同登出），之後需重新登入。`)) return;
     state.accounts = await window.harness.removeAccount(account.id);
     state.activeAccountId = state.accounts[0]?.id || null;
     renderAccounts();
     mountWebview(activeAccount());
-    setStatus(`已刪除 ${account.label} 的紀錄。`);
+    setStatus(`已刪除 ${account.label} 的紀錄並清除登入 session（已登出）。`);
   });
 
   $('sortQuotaBtn').addEventListener('click', () => {
@@ -305,11 +305,13 @@ function bindEvents() {
         throw new Error('匯入檔必須是非空的帳戶 JSON 陣列；目前帳戶未被更動。');
       }
       if (!window.confirm(`匯入 ${parsed.length} 個帳戶並取代目前 ${state.accounts.length} 個？舊清單會先備份。`)) return;
-      state.accounts = await window.harness.replaceAccounts(parsed);
+      const result = await window.harness.replaceAccounts(parsed);
+      state.accounts = Array.isArray(result) ? result : result.accounts;
       state.activeAccountId = state.accounts[0]?.id || null;
       renderAccounts();
       mountWebview(activeAccount());
-      setStatus('已匯入帳戶清單。登入狀態不會跟著 JSON 匯入。');
+      const dropped = Array.isArray(result) ? 0 : result.dropped;
+      setStatus(`已匯入 ${state.accounts.length} 個帳戶${dropped ? `，丟棄 ${dropped} 列格式錯誤或重複的資料` : ''}。登入狀態不會跟著 JSON 匯入。`);
     } catch (error) { setStatus(`匯入失敗：${error.message}`, true); }
     event.target.value = '';
   });
@@ -346,7 +348,12 @@ function bindEvents() {
 
   $('runCommandBtn').addEventListener('click', () => {
     const command = $('commandInput').value.trim();
-    if (command) proposeCommand(command, activeBot()?.id || null);
+    if (!command) return;
+    if (!state.workspace) return setStatus('先開啟 workspace 資料夾，終端指令只在裡面執行。', true);
+    // Manual terminal: the user typed this and pressed run — that is the
+    // approval, passed explicitly. Main still blocks non-safe commands in
+    // read-only mode. Console /run proposals go through the queue instead.
+    executeCommand(command, activeBot()?.id || null, true);
   });
   $('commandInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') $('runCommandBtn').click();
@@ -379,9 +386,11 @@ function bindEvents() {
   $('composerInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') handleComposer();
   });
-  $('modeSelect').addEventListener('change', () => {
+  $('modeSelect').addEventListener('change', async () => {
     state.mode = $('modeSelect').value;
-    persistState();
+    // Await the dedicated mode save so the main process judges the next
+    // command by the new mode, not a stale persisted one.
+    try { await persistMode(); } catch (error) { setStatus(`儲存模式失敗：${error.message}`, true); }
     logEvent('note', `Approval mode = ${state.mode}`);
   });
 
@@ -400,10 +409,22 @@ function activeBot() {
   return state.bots.find((bot) => bot.id === state.activeBotId) || state.bots[0] || null;
 }
 
+let persistChain = Promise.resolve();
 function persistState() {
-  window.harness.saveState({
+  const snapshot = {
     bots: state.bots, tasks: state.tasks, events: state.events, mode: state.mode,
-  }).catch((error) => setStatus(`儲存狀態失敗：${error.message}`, true));
+  };
+  persistChain = persistChain
+    .then(() => window.harness.saveState(snapshot))
+    .catch((error) => setStatus(`儲存狀態失敗：${error.message}`, true));
+  return persistChain;
+}
+
+async function persistMode() {
+  // Wait for queued state saves first so a stale snapshot cannot overwrite
+  // the new mode after it lands.
+  await persistChain;
+  await window.harness.setMode(state.mode);
 }
 
 function logEvent(type, text, botId = null, taskId = null) {
@@ -627,7 +648,7 @@ async function handleComposer() {
       }
       state.mode = parsed.mode;
       $('modeSelect').value = state.mode;
-      persistState();
+      await persistMode();
       return logEvent('note', `Approval mode = ${state.mode}`);
     }
     if (parsed.type === 'bot') {
@@ -711,6 +732,9 @@ async function initHybrid() {
     state.tasks = saved.tasks;
     state.events = saved.events;
     state.mode = saved.mode;
+    if (saved.recoveryNotices?.length) {
+      setStatus(saved.recoveryNotices.join(' '), true);
+    }
   } catch (error) {
     state.bots = window.MuseBots.defaultBots();
     setStatus(`狀態載入失敗，已用預設值：${error.message}`, true);
