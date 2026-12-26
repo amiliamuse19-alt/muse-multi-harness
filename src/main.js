@@ -5,6 +5,8 @@ const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createAccount, normalizeAccounts, cleanQuota } = require('./lib/accounts');
+const botsLib = require('./lib/bots');
+const { MODES } = require('./lib/commands');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_TREE_FILES = 800;
@@ -30,6 +32,39 @@ async function loadAccounts() {
 async function saveAccounts(accounts) {
   const normalized = normalizeAccounts(accounts);
   const target = accountsPath();
+  const temp = `${target}.tmp`;
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(temp, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+  await fs.rename(temp, target);
+  return normalized;
+}
+
+function statePath() {
+  return path.join(app.getPath('userData'), 'harness-state.json');
+}
+
+function normalizeState(raw) {
+  const bots = botsLib.normalizeBots(raw?.bots);
+  return {
+    bots: bots.length ? bots : botsLib.defaultBots(),
+    tasks: botsLib.normalizeTasks(raw?.tasks),
+    events: botsLib.normalizeEvents(raw?.events),
+    mode: MODES.includes(raw?.mode) ? raw.mode : 'ask',
+  };
+}
+
+async function loadState() {
+  try {
+    return normalizeState(JSON.parse(await fs.readFile(statePath(), 'utf8')));
+  } catch (error) {
+    if (error.code === 'ENOENT') return normalizeState(null);
+    throw error;
+  }
+}
+
+async function saveState(state) {
+  const normalized = normalizeState(state);
+  const target = statePath();
   const temp = `${target}.tmp`;
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.writeFile(temp, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
@@ -194,6 +229,9 @@ function registerIpc() {
     if (!workspaceRoot) throw new Error('Open a workspace folder first.');
     return runExecFile('git', ['diff', '--stat'], workspaceRoot);
   });
+
+  ipcMain.handle('state:load', loadState);
+  ipcMain.handle('state:save', async (_event, state) => saveState(state));
 
   ipcMain.handle('shell:open-external', async (_event, url) => {
     const parsed = new URL(String(url || ''));

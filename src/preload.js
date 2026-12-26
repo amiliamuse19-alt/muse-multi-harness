@@ -16,4 +16,6 @@ contextBridge.exposeInMainWorld('harness', {
   gitStatus: () => ipcRenderer.invoke('git:status'),
   gitDiffStat: () => ipcRenderer.invoke('git:diff'),
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+  loadState: () => ipcRenderer.invoke('state:load'),
+  saveState: (state) => ipcRenderer.invoke('state:save', state),
 });
