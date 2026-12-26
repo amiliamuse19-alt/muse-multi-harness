@@ -5,8 +5,9 @@
 - The app never asks for, reads, or stores Muse passwords. Sign-in happens
   inside the embedded official Muse page.
 - Each account's session lives in its own Electron persistent partition.
-  Deleting an account from the list removes its label/quota record; clearing
-  the session data itself is on the roadmap.
+  Deleting an account clears that partition's storage data.
+- Embedded pages are denied device permissions (camera, microphone,
+  location, …) by default.
 - Exported JSON contains labels, notes, and quota snapshots only.
 
 ## Local execution
@@ -17,7 +18,13 @@ means:
 
 - Only run commands you understand, especially ones pasted from a chat.
 - Review AI-suggested commands before pressing run.
-- The 120 s timeout and output cap are guardrails, not a sandbox.
+- The 120 s timeout (with process-tree kill) and output cap are guardrails,
+  not a sandbox.
+- Approval modes are enforced in the main process against the persisted
+  mode, not just in the UI. Safe read/test commands are argv-parsed,
+  argument-allowlisted, and executed without a shell; shell metacharacters
+  are never treated as safe. Read-only mode blocks non-safe commands in the
+  manual terminal too.
 
 ## Renderer hardening
 
