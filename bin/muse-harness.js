@@ -56,8 +56,15 @@ function loadState(flags) {
 
 function saveState(flags, state) {
   const file = dataPath(flags);
+  // Merge with the current on-disk state so desktop changes made since this
+  // CLI process loaded are not lost (and vice versa on the desktop side).
+  let disk = null;
+  try { disk = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* new file */ }
+  const merged = disk ? botsLib.mergeState(disk, state) : state;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+  fs.renameSync(temp, file);
 }
 
 function printBots(state) {
@@ -108,7 +115,7 @@ function main(argv) {
   const state = loadState(flags);
 
   if (command === 'bots' && sub === 'add') {
-    const bot = botsLib.createBot({ name: rest.join(' '), role: flags.role, instructions: flags.instructions });
+    const bot = botsLib.createBot({ name: rest.join(' '), role: flags.role, instructions: flags.instructions, accountId: flags['account-id'] || null });
     state.bots.push(bot);
     saveState(flags, state);
     console.log(`Added bot ${bot.name} (${bot.role}).`);
