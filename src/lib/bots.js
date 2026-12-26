@@ -171,8 +171,27 @@
     return value.filter((e) => e && typeof e.text === 'string').slice(-500).map((e) => createEvent(e));
   }
 
+  /**
+   * Merge the on-disk state with the renderer's state so work added by the
+   * CLI while the desktop app is open is not overwritten on the next save.
+   * Bots/tasks/events union by id; the incoming copy wins for the same id.
+   */
+  function mergeState(disk, incoming) {
+    const union = (a, b) => {
+      const byId = new Map();
+      for (const item of [...(a || []), ...(b || [])]) if (item && item.id) byId.set(item.id, item);
+      return [...byId.values()];
+    };
+    return {
+      bots: union(disk?.bots, incoming?.bots),
+      tasks: union(disk?.tasks, incoming?.tasks),
+      events: union(disk?.events, incoming?.events).slice(-500),
+      mode: incoming?.mode || disk?.mode || 'ask',
+    };
+  }
+
   return {
-    ROLES, BOT_STATUSES, TASK_STATUSES,
+    ROLES, BOT_STATUSES, TASK_STATUSES, mergeState,
     createBot, defaultBots, normalizeBots,
     createTask, normalizeTasks, transitionTask, handoffTask,
     routeBotToAccount, botStatusFromTasks, dueRoutines,

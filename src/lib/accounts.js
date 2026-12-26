@@ -77,6 +77,20 @@ function normalizeAccounts(value) {
   return accounts;
 }
 
+/**
+ * Validate an imported account list. Unlike normalizeAccounts (which is
+ * forgiving when reading our own store), an import must be an array with at
+ * least one usable row, or it is rejected instead of wiping the account list.
+ */
+function validateAccountsImport(value) {
+  if (!Array.isArray(value)) {
+    throw new Error('Import file must be a JSON array of accounts (see examples/quota-import.example.json).');
+  }
+  const accounts = normalizeAccounts(value);
+  if (!accounts.length) throw new Error('Import file contains no usable accounts; nothing was changed.');
+  return accounts;
+}
+
 function partitionFor(accountId) {
   if (!/^[a-zA-Z0-9-]{8,80}$/.test(String(accountId || ''))) {
     throw new Error('Invalid account id.');
@@ -85,4 +99,4 @@ function partitionFor(accountId) {
   return `persist:muse-${accountId}`;
 }
 
-module.exports = { cleanLabel, cleanQuota, createAccount, normalizeAccounts, partitionFor };
+module.exports = { cleanLabel, cleanQuota, createAccount, normalizeAccounts, validateAccountsImport, partitionFor };

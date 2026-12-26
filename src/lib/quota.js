@@ -31,9 +31,16 @@
     const validReset = resetAt && !Number.isNaN(resetAt.getTime()) ? resetAt : null;
     const validUpdated = updatedAt && !Number.isNaN(updatedAt.getTime()) ? updatedAt : null;
 
-    const remainingPercent = usedPercent === null ? null : 100 - usedPercent;
+    // A snapshot taken before a reset that has already passed describes the
+    // previous cycle. Treat it as expired/unknown instead of routing by it.
+    const expired = Boolean(
+      validReset && validReset.getTime() <= now.getTime()
+      && (!validUpdated || validUpdated.getTime() < validReset.getTime()),
+    );
+    const effectiveUsed = expired ? null : usedPercent;
+    const remainingPercent = effectiveUsed === null ? null : 100 - effectiveUsed;
     const estimatedRemainingTokens =
-      usedPercent === null || allowanceTokens === null
+      effectiveUsed === null || allowanceTokens === null
         ? null
         : Math.round((allowanceTokens * remainingPercent) / 100) + Math.max(0, extraTokens);
 
@@ -45,12 +52,13 @@
     }
 
     const ageHours = validUpdated ? (now.getTime() - validUpdated.getTime()) / 36e5 : null;
-    const stale = ageHours === null ? true : ageHours > 24;
+    const stale = expired || ageHours === null ? true : ageHours > 24;
     const hoursToReset = validReset ? (validReset.getTime() - now.getTime()) / 36e5 : null;
 
     return {
       plan: typeof q.plan === 'string' && q.plan.trim() ? q.plan.trim() : 'Unknown plan',
-      usedPercent,
+      usedPercent: effectiveUsed,
+      expired,
       remainingPercent,
       allowanceTokens,
       extraTokens: Math.max(0, extraTokens),
