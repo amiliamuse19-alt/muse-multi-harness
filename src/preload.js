@@ -18,4 +18,5 @@ contextBridge.exposeInMainWorld('harness', {
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (state) => ipcRenderer.invoke('state:save', state),
+  setMode: (mode) => ipcRenderer.invoke('state:set-mode', mode),
 });

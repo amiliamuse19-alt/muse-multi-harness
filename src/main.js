@@ -5,9 +5,13 @@ const { execFile, spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { createAccount, normalizeAccounts, validateAccountsImport, cleanQuota, partitionFor } = require('./lib/accounts');
+const { createAccount, normalizeAccounts, validateAccountsImportWithReport, cleanQuota, partitionFor } = require('./lib/accounts');
 const botsLib = require('./lib/bots');
 const commandsLib = require('./lib/commands');
+const { isAllowedWebviewUrl } = require('./lib/navigation');
+const { isInside } = require('./lib/paths');
+const { createCappedOutput } = require('./lib/output');
+const { withFileLock } = require('./lib/filelock');
 const { MODES } = commandsLib;
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -16,6 +20,7 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'out', '.next', 'targ
 
 let mainWindow = null;
 let workspaceRoot = null;
+let webviewGuardRegistered = false;
 
 // Serialize JSON store writes and use unique temp names, so concurrent saves
 // cannot collide on one shared .tmp file.
@@ -31,10 +36,18 @@ function atomicWriteJson(target, value) {
   return job;
 }
 
+// Corrupt-store recoveries are surfaced to the renderer (with the backup
+// path) instead of silently resetting to defaults/empty.
+const recoveryNotices = [];
+
 async function backupFile(target, suffix) {
+  const destination = `${target}.${suffix}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   try {
-    await fs.copyFile(target, `${target}.${suffix}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-  } catch { /* nothing to back up */ }
+    await fs.copyFile(target, destination);
+    return destination;
+  } catch {
+    return null; /* nothing to back up */
+  }
 }
 
 function accountsPath() {
@@ -48,7 +61,8 @@ async function loadAccounts() {
   } catch (error) {
     if (error.code === 'ENOENT') return [];
     if (error instanceof SyntaxError) {
-      await backupFile(accountsPath(), 'corrupt');
+      const backup = await backupFile(accountsPath(), 'corrupt');
+      recoveryNotices.push(`accounts.json 已損壞，已備份到 ${backup || '(備份失敗)'} 並以空清單啟動；登入 session 未受影響。`);
       return [];
     }
     throw error;
@@ -83,7 +97,8 @@ async function loadState() {
     if (error instanceof SyntaxError) {
       // Keep the corrupt file for inspection; start from defaults instead of
       // aborting initialization (accounts must still load).
-      await backupFile(statePath(), 'corrupt');
+      const backup = await backupFile(statePath(), 'corrupt');
+      recoveryNotices.push(`harness-state.json 已損壞，已備份到 ${backup || '(備份失敗)'} 並以預設值啟動。`);
       return normalizeState(null);
     }
     throw error;
@@ -91,24 +106,59 @@ async function loadState() {
 }
 
 async function saveState(state) {
-  // Merge with what is on disk so CLI-added bots/tasks/events survive a
-  // desktop save instead of being overwritten by stale in-memory state.
-  const disk = await loadState();
-  const merged = normalizeState(botsLib.mergeState(disk, state));
-  await atomicWriteJson(statePath(), merged);
-  return merged;
+  // Lock across read-merge-write so a concurrent CLI save cannot interleave
+  // and lose work; merge with disk so CLI-added bots/tasks/events survive.
+  return withFileLock(statePath(), async () => {
+    const disk = await loadState();
+    const merged = normalizeState(botsLib.mergeState(disk, state));
+    await atomicWriteJson(statePath(), merged);
+    return merged;
+  });
+}
+
+/**
+ * Persist an approval-mode change on its own and await it, so a command
+ * proposed right after switching mode is judged by the new mode in the
+ * main process (no fire-and-forget save lag).
+ */
+async function setMode(mode) {
+  if (!MODES.includes(mode)) throw new Error(`Mode must be one of: ${MODES.join(', ')}`);
+  return withFileLock(statePath(), async () => {
+    const disk = await loadState();
+    const merged = normalizeState({ ...disk, mode });
+    await atomicWriteJson(statePath(), merged);
+    return merged;
+  });
 }
 
 function assertInsideWorkspace(candidate) {
   if (!workspaceRoot) throw new Error('Open a workspace folder first.');
   const resolved = path.resolve(candidate);
-  const root = path.resolve(workspaceRoot);
-  // Drive roots (D:\) and filesystem root already end with a separator.
-  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
-  if (resolved !== root && !resolved.startsWith(prefix)) {
+  if (!isInside(workspaceRoot, resolved)) {
     throw new Error('Path is outside the opened workspace.');
   }
   return resolved;
+}
+
+/**
+ * Symlink-safe variant: resolve real paths for both the workspace root
+ * and the candidate (or its parent, for a file being recreated) so a
+ * symlink inside the workspace cannot escape it.
+ */
+async function assertInsideWorkspaceReal(candidate) {
+  const resolved = assertInsideWorkspace(candidate);
+  const rootReal = await fs.realpath(workspaceRoot);
+  let candidateReal;
+  try {
+    candidateReal = await fs.realpath(resolved);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    candidateReal = path.join(await fs.realpath(path.dirname(resolved)), path.basename(resolved));
+  }
+  if (!isInside(rootReal, candidateReal)) {
+    throw new Error('Path resolves outside the opened workspace (symlink).');
+  }
+  return candidateReal;
 }
 
 async function listFiles(root, current = root, output = []) {
@@ -120,6 +170,8 @@ async function listFiles(root, current = root, output = []) {
     if (output.length >= MAX_TREE_FILES) break;
     if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
     const full = path.join(current, entry.name);
+    // Never follow symlinks: they can point outside the workspace.
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       await listFiles(root, full, output);
     } else if (entry.isFile()) {
@@ -156,7 +208,7 @@ function killProcessTree(child) {
 function runShellCommand(command) {
   return new Promise((resolve) => {
     const isWindows = process.platform === 'win32';
-    const cwd = workspaceRoot || app.getPath('home');
+    const cwd = workspaceRoot;
     // Force UTF-8 output on Windows so non-ASCII text is not mangled by the
     // legacy console code page.
     const psCommand = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; ${command}`;
@@ -164,25 +216,25 @@ function runShellCommand(command) {
       ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCommand], { cwd, windowsHide: true })
       : spawn('/bin/sh', ['-c', command], { cwd, detached: true });
 
-    let stdout = '';
-    let stderr = '';
+    // Cap output as it arrives; excess is discarded, not buffered.
+    const stdout = createCappedOutput();
+    const stderr = createCappedOutput();
     let settled = false;
-    const cap = (text) => (text.length > 512_000 ? `${text.slice(0, 512_000)}\n…output truncated…` : text);
     const timer = setTimeout(() => killProcessTree(child), 120_000);
 
-    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8'); });
-    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+    child.stdout.on('data', (chunk) => stdout.push(chunk.toString('utf8')));
+    child.stderr.on('data', (chunk) => stderr.push(chunk.toString('utf8')));
     child.on('error', (error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ok: false, code: -1, stdout: cap(stdout), stderr: error.message });
+      resolve({ ok: false, code: -1, stdout: stdout.toString(), stderr: error.message });
     });
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ok: code === 0, code: code === null ? -1 : code, stdout: cap(stdout), stderr: cap(stderr) });
+      resolve({ ok: code === 0, code: code === null ? -1 : code, stdout: stdout.toString(), stderr: stderr.toString() });
     });
   });
 }
@@ -190,37 +242,33 @@ function runShellCommand(command) {
 /**
  * Main-process enforcement for terminal execution. The renderer cannot be
  * trusted to apply the approval mode, so every command is re-checked here
- * against the persisted mode:
- * - safe argv commands always run via execFile, never through a shell;
- * - in read-only mode anything else is blocked, including the manual
- *   terminal panel;
- * - otherwise the command is an explicit user action (typed + run, or an
- *   approved queue item) and runs through the shell.
+ * against the persisted mode via decideExecution:
+ * - allowlisted read-only argv commands run via execFile, never a shell;
+ * - test/run scripts execute arbitrary code, so they are never allowlisted;
+ * - anything else reaches the shell only with approved === true (a human
+ *   approved the queue item, or typed it in the manual terminal panel);
+ * - unapproved non-safe commands are blocked, never fall through to shell;
+ * - read-only mode blocks non-safe commands even when approved;
+ * - without an opened workspace nothing runs (no home-directory fallback).
  */
 async function runTerminalCommand(command, { approved = false } = {}) {
   const value = String(command || '').trim();
   if (!value) throw new Error('Enter a command first.');
   if (value.length > 4000) throw new Error('Command is too long.');
+  if (!workspaceRoot) {
+    return { ok: false, code: -1, stdout: '', stderr: 'Open a workspace folder first; terminal commands only run inside it.' };
+  }
   const { mode } = await loadState();
-  const decision = commandsLib.decideApproval(mode, value);
+  const decision = commandsLib.decideExecution(mode, value, approved);
 
-  if (decision.kind === 'safe') {
+  if (decision.action === 'exec-safe') {
     const argv = commandsLib.parseArgv(value);
     const [program, ...args] = argv;
     const exe = process.platform === 'win32' && program.toLowerCase() === 'npm' ? 'npm.cmd' : program;
-    return runExecFile(exe, args, workspaceRoot || app.getPath('home'));
+    return runExecFile(exe, args, workspaceRoot);
   }
-  if (mode === 'read-only') {
-    return { ok: false, code: -1, stdout: '', stderr: `Blocked in read-only mode (${decision.kind}). Switch mode to run this.` };
-  }
-  if (mode === 'ask' && !approved) {
-    // The manual terminal is the user typing and pressing run themselves;
-    // that is the approval. /run proposals arrive with approved=true only
-    // after the queue decision in the renderer, and auto-safe non-safe
-    // commands are queued there too.
-    return runShellCommand(value);
-  }
-  return runShellCommand(value);
+  if (decision.action === 'shell') return runShellCommand(value);
+  return { ok: false, code: -1, stdout: '', stderr: decision.reason };
 }
 
 function registerIpc() {
@@ -256,9 +304,10 @@ function registerIpc() {
   ipcMain.handle('accounts:replace-all', async (_event, value) => {
     // Reject malformed imports instead of silently wiping the list, and keep
     // a backup of the previous list before replacing it.
-    const accounts = validateAccountsImport(value);
+    const report = validateAccountsImportWithReport(value);
     await backupFile(accountsPath(), 'backup');
-    return saveAccounts(accounts);
+    const accounts = await saveAccounts(report.accounts);
+    return { accounts, total: report.total, dropped: report.dropped };
   });
 
   ipcMain.handle('workspace:open', async () => {
@@ -267,7 +316,8 @@ function registerIpc() {
       properties: ['openDirectory'],
     });
     if (result.canceled || !result.filePaths[0]) return null;
-    workspaceRoot = result.filePaths[0];
+    // Store the real path so later symlink checks compare like with like.
+    workspaceRoot = await fs.realpath(result.filePaths[0]);
     return { root: workspaceRoot, files: await listFiles(workspaceRoot) };
   });
 
@@ -277,7 +327,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('file:read', async (_event, filePath) => {
-    const resolved = assertInsideWorkspace(filePath);
+    const resolved = await assertInsideWorkspaceReal(filePath);
     const stat = await fs.stat(resolved);
     if (!stat.isFile()) throw new Error('Not a file.');
     if (stat.size > MAX_FILE_BYTES) throw new Error('File is larger than 2 MB; the editor will not open it.');
@@ -302,7 +352,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('file:write', async (_event, filePath, content, options = {}) => {
-    const resolved = assertInsideWorkspace(filePath);
+    const resolved = await assertInsideWorkspaceReal(filePath);
     if (typeof content !== 'string') throw new Error('File content must be text.');
     if (!options.force && options.expectedMtimeMs) {
       const stat = await fs.stat(resolved).catch(() => null);
@@ -334,8 +384,9 @@ function registerIpc() {
     return runExecFile('git', ['diff', '--stat'], workspaceRoot);
   });
 
-  ipcMain.handle('state:load', loadState);
+  ipcMain.handle('state:load', async () => ({ ...(await loadState()), recoveryNotices: [...recoveryNotices] }));
   ipcMain.handle('state:save', async (_event, state) => saveState(state));
+  ipcMain.handle('state:set-mode', async (_event, mode) => setMode(mode));
 
   ipcMain.handle('shell:open-external', async (_event, url) => {
     const parsed = new URL(String(url || ''));
@@ -374,19 +425,36 @@ function createWindow() {
   });
 
   // Each account webview gets an isolated persistent partition in the renderer.
-  // Harden every guest: no preload, no Node, https only.
+  // Harden every guest: no preload, no Node, and navigation (including
+  // redirects and popups) only to muse.ai / known sign-in providers.
   mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
     delete webPreferences.preload;
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
-    try {
-      const url = new URL(params.src);
-      if (url.protocol !== 'https:') event.preventDefault();
-    } catch {
-      event.preventDefault();
-    }
+    if (!isAllowedWebviewUrl(params.src)) event.preventDefault();
   });
+
+  if (!webviewGuardRegistered) {
+    webviewGuardRegistered = true;
+    app.on('web-contents-created', (_event, contents) => {
+    if (contents.getType() !== 'webview') return;
+    const guard = (event, url) => {
+      if (!isAllowedWebviewUrl(url)) event.preventDefault();
+    };
+    contents.on('will-navigate', guard);
+    contents.on('will-redirect', guard);
+    contents.setWindowOpenHandler(({ url }) => {
+      if (isAllowedWebviewUrl(url)) {
+        // Keep sign-in flows in the same guest instead of a popup window.
+        contents.loadURL(url);
+      } else if (url.startsWith('https://')) {
+        shell.openExternal(url);
+      }
+      return { action: 'deny' };
+    });
+    });
+  }
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
