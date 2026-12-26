@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const botsLib = require('../src/lib/bots');
 const quotaLib = require('../src/lib/quota');
+const { withFileLockSync } = require('../src/lib/filelock');
 
 function parseArgs(argv) {
   const positional = [];
@@ -49,22 +50,32 @@ function loadState(flags) {
       mode: raw.mode || 'ask',
     };
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return { bots: botsLib.defaultBots(), tasks: [], events: [], mode: 'ask' };
+    if (error.code === 'ENOENT') {
+      return { bots: botsLib.defaultBots(), tasks: [], events: [], mode: 'ask' };
+    }
+    if (error instanceof SyntaxError) {
+      // Back up the corrupt file before reporting, never silently reset it.
+      const backup = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      try { fs.copyFileSync(file, backup); } catch { /* report original error */ }
+      throw new Error(`State file is corrupt JSON; backed up to ${backup}. Fix or remove it, then retry.`);
+    }
+    throw error;
   }
 }
 
 function saveState(flags, state) {
   const file = dataPath(flags);
-  // Merge with the current on-disk state so desktop changes made since this
-  // CLI process loaded are not lost (and vice versa on the desktop side).
-  let disk = null;
-  try { disk = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* new file */ }
-  const merged = disk ? botsLib.mergeState(disk, state) : state;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
-  fs.renameSync(temp, file);
+  // Lock across read-merge-write so a concurrent desktop save cannot
+  // interleave and lose work (same lockfile the main process uses).
+  withFileLockSync(file, () => {
+    let disk = null;
+    try { disk = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* new file */ }
+    const merged = disk ? botsLib.mergeState(disk, state) : state;
+    const temp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, `${JSON.stringify(merged, null, 2)}\n`, 'utf8');
+    fs.renameSync(temp, file);
+  });
 }
 
 function printBots(state) {
