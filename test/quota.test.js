@@ -58,3 +58,20 @@ test('sortByRemaining puts the healthiest account first and unknown last', () =>
   ], now);
   assert.deepEqual(sorted.map((a) => a.label), ['high', 'low', 'unknown']);
 });
+
+test('regression: snapshot from before a passed reset is expired, not routed by', () => {
+  const q = computeQuota(
+    { usedPercent: 95, resetAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z' },
+    new Date('2026-12-26T00:00:00Z'),
+  );
+  assert.equal(q.expired, true);
+  assert.equal(q.remainingPercent, null);
+  assert.equal(q.status, 'unknown');
+  // A snapshot taken after the reset is current again.
+  const fresh = computeQuota(
+    { usedPercent: 5, resetAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-26T00:00:00Z' },
+    new Date('2026-12-26T01:00:00Z'),
+  );
+  assert.equal(fresh.expired, false);
+  assert.equal(fresh.remainingPercent, 95);
+});

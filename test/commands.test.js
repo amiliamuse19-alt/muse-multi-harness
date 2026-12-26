@@ -33,3 +33,23 @@ test('approval modes: ask queues, auto-safe allows allowlist, read-only blocks',
   assert.equal(decideApproval('read-only', 'npm install').action, 'block');
   assert.equal(decideApproval('bogus-mode', 'git status').action, 'queue');
 });
+
+test('regression: prefix allowlist bypasses are not safe', () => {
+  const { parseArgv } = require('../src/lib/commands');
+  for (const cmd of [
+    'git status $(Set-Content pwned.txt hi)',
+    'git branch -D main',
+    'git log --output=x.txt',
+    'git diff --output=x.txt',
+    'npm test && rm -rf .',
+    'git status `whoami`',
+  ]) {
+    assert.notEqual(classifyCommand(cmd), 'safe', cmd);
+    assert.equal(decideApproval('read-only', cmd).action, 'block', cmd);
+    assert.equal(decideApproval('auto-safe', cmd).action, 'queue', cmd);
+  }
+  assert.equal(parseArgv('git status $(x)'), null);
+  assert.deepEqual(parseArgv('git status --short'), ['git', 'status', '--short']);
+  assert.equal(classifyCommand('git branch -a'), 'safe');
+  assert.equal(classifyCommand('git log --oneline -n 5'), 'safe');
+});

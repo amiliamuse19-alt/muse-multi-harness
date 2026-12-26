@@ -61,3 +61,17 @@ test('routines are due when never run or interval elapsed', () => {
   assert.equal(bots.dueRoutines([bot], now).length, 1);
   assert.throws(() => bots.createBot({ name: '' }), /name is required/);
 });
+
+test('regression: mergeState keeps CLI-added work when desktop saves', () => {
+  const disk = {
+    bots: bots.defaultBots(),
+    tasks: [bots.createTask({ title: 'from CLI' })],
+    events: [],
+    mode: 'ask',
+  };
+  const incoming = { bots: disk.bots, tasks: [], events: [], mode: 'auto-safe' };
+  const merged = bots.mergeState(disk, incoming);
+  assert.equal(merged.tasks.length, 1);
+  assert.equal(merged.tasks[0].title, 'from CLI');
+  assert.equal(merged.mode, 'auto-safe');
+});

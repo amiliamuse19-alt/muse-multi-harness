@@ -34,3 +34,11 @@ test('normalizeAccounts skips malformed and duplicate imported rows', () => {
 test('partitionFor rejects path-like account ids', () => {
   assert.throws(() => partitionFor('../escape'), /Invalid account id/);
 });
+
+test('regression: malformed import is rejected, not turned into an empty list', () => {
+  const { validateAccountsImport } = require('../src/lib/accounts');
+  assert.throws(() => validateAccountsImport({ accounts: [{ label: 'x' }] }), /JSON array/);
+  assert.throws(() => validateAccountsImport([]), /no usable accounts/);
+  assert.throws(() => validateAccountsImport([{ label: '' }]), /no usable accounts/);
+  assert.equal(validateAccountsImport([{ label: 'One' }]).length, 1);
+});
